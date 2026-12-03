@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anki Card Maker</title>
+<style>
+  :root { --bg:#1e1e1e; --panel:#2a2a2a; --field:#353535; --line:#444; --text:#e8e8e8; --muted:#9a9a9a;
+          --accent:#7fb2f0; --ok:#5cc46f; --bad:#e06464; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 "Segoe UI", "Yu Gothic UI", sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
+  h1 { font-size:20px; margin:4px 0 14px; }
+  .tabs { display:flex; gap:6px; margin-bottom:12px; }
+  .tab { padding:8px 18px; border-radius:18px; background:var(--panel); border:1px solid var(--line); cursor:pointer; color:var(--text); font-size:15px; }
+  .tab.on { background:var(--accent); color:#111; border-color:var(--accent); font-weight:600; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:12px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--muted); }
+  input, select, textarea { background:var(--field); color:var(--text); border:1px solid var(--line); border-radius:5px; padding:7px 9px; font:inherit; }
+  textarea { width:100%; resize:vertical; }
+  button { background:var(--accent); color:#111; border:0; border-radius:5px; padding:9px 18px; font:inherit; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); font-weight:400; }
+  button:disabled { opacity:.5; cursor:default; }
+  #drop { border:2px dashed var(--line); border-radius:8px; min-height:120px; display:flex; flex-wrap:wrap; gap:10px;
+          align-items:center; justify-content:center; padding:12px; color:var(--muted); cursor:pointer; }
+  #drop.hover { border-color:var(--accent); }
+  .thumb { position:relative; }
+  .thumb img { max-height:160px; max-width:320px; border-radius:4px; display:block; }
+  .thumb b { position:absolute; top:-8px; right:-8px; background:var(--bad); color:#fff; border-radius:50%; width:22px; height:22px;
+             display:flex; align-items:center; justify-content:center; cursor:pointer; font-size:13px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:10px; }
+  .card.off { opacity:.45; }
+  .card .grid { display:grid; grid-template-columns:150px 1fr; gap:6px 10px; align-items:center; }
+  .card .grid span { color:var(--muted); font-size:13px; }
+  .card .head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+  .card input[type=text] { width:100%; font-size:17px; }
+  .status { font-size:13px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+  #msg { margin:8px 0; min-height:20px; }
+  details summary { cursor:pointer; color:var(--muted); }
+  @media (max-width:640px) { .card .grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Anki Card Maker</h1>
+  <div class="tabs">
+    <button class="tab on" data-lang="german">🇩🇪 German</button>
+    <button class="tab" data-lang="japanese">🇯🇵 Japanese</button>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <label>Deck <select id="deck"></select></label>
+      <label>Note type <select id="model"></select></label>
+      <label id="sectionWrap">Section <input id="section" size="6"></label>
+      <label>Tags (space separated) <input id="tags" size="18"></label>
+    </div>
+    <details style="margin-top:10px"><summary>Claude API key</summary>
+      <div class="row" style="margin-top:8px">
+        <label>Saved locally in .env (never uploaded to GitHub)
+          <input id="apikey" type="password" size="50" placeholder="sk-ant-..."></label>
+        <button class="ghost" id="saveKey">Save key</button>
+      </div>
+    </details>
+  </div>
+
+  <div class="panel">
+    <div id="drop" tabindex="0">Paste a screenshot (Ctrl+V), drop an image here, or click to choose a file</div>
+    <input type="file" id="file" accept="image/*" multiple hidden>
+    <div class="row" style="margin-top:10px">
+      <label style="flex:1">…or type words (one per line)<textarea id="text" rows="2"></textarea></label>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label style="flex:1">Extra instructions (optional, e.g. "only the highlighted words")<input id="extra"></label>
+      <button id="gen">Generate cards</button>
+    </div>
+  </div>
+
+  <div id="msg"></div>
+  <div id="cards"></div>
+  <div class="row" id="addRow" hidden>
+    <button id="add">Add selected to Anki</button>
+    <button class="ghost" id="clear">Clear</button>
+  </div>
+</main>
+
+<script>
+const FIELDS = {
+  german: ["German", "English"],
+  japanese: ["Word", "Word Reading", "Word Meaning", "Word Furigana", "Sentence", "Sentence Meaning", "Sentence Furigana"],
+};
+let lang = "german", cfg = null, hasKey = false, images = [], cards = [];
+const $ = id => document.getElementById(id);
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function msg(text, cls = "") { $("msg").className = cls; $("msg").textContent = text; }
+function opts(sel, list, value) {
+  sel.innerHTML = "<option value=''>— choose —</option>" + list.map(x => `<option>${x.replace(/</g, "&lt;")}</option>`).join("");
+  sel.value = value || "";
+}
+
+async function loadStatus() {
+  try {
+    const s = await api("/api/status");
+    cfg = s.config; hasKey = s.has_key; window._decks = s.decks; window._models = s.models;
+    showSettings(); msg("Connected to Anki.", "muted");
+  } catch (e) { msg(e.message + "  (Reload this page after opening Anki.)", "bad"); }
+}
+function showSettings() {
+  if (!cfg) return;
+  const c = cfg[lang];
+  opts($("deck"), window._decks, c.deck);
+  opts($("model"), window._models, c.model);
+  $("tags").value = c.tags || "";
+  $("section").value = c.section || "";
+  $("sectionWrap").hidden = lang !== "german";
+  $("apikey").placeholder = hasKey ? "•••• saved" : "sk-ant-...";
+}
+async function saveSetting(patch) {
+  cfg = (await api("/api/config", { [lang]: patch })).config;
+}
+$("deck").onchange = async () => {
+  const deck = $("deck").value;
+  const { model } = await api("/api/model_for_deck", { deck });
+  await saveSetting({ deck, ...(model ? { model } : {}) }); showSettings();
+};
+$("model").onchange = () => saveSetting({ model: $("model").value });
+$("tags").onchange = () => saveSetting({ tags: $("tags").value });
+$("section").onchange = () => saveSetting({ section: $("section").value });
+$("saveKey").onclick = async () => {
+  const key = $("apikey").value.trim();
+  if (!key) return msg("Paste a key first.", "bad");
+  const r = await api("/api/config", { api_key: key });
+  cfg = r.config; hasKey = r.has_key;
+  $("apikey").value = ""; showSettings(); msg("API key saved to .env.", "ok");
+};
+
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x === t));
+  lang = t.dataset.lang; cards = []; renderCards(); showSettings();
+});
+
+// ----- images -----
+function addFile(f) {
+  if (!f || !f.type.startsWith("image/")) return;
+  const r = new FileReader();
+  r.onload = () => { images.push(r.result); renderImages(); };
+  r.readAsDataURL(f);
+}
+function renderImages() {
+  const d = $("drop");
+  if (!images.length) { d.textContent = "Paste a screenshot (Ctrl+V), drop an image here, or click to choose a file"; return; }
+  d.innerHTML = "";
+  images.forEach((src, i) => {
+    const t = document.createElement("div"); t.className = "thumb";
+    t.innerHTML = `<img src="${src}"><b title="remove">✕</b>`;
+    t.querySelector("b").onclick = e => { e.stopPropagation(); images.splice(i, 1); renderImages(); };
+    d.appendChild(t);
+  });
+}
+document.addEventListener("paste", e => {
+  for (const it of e.clipboardData.items) if (it.type.startsWith("image/")) { addFile(it.getAsFile()); e.preventDefault(); }
+});
+$("drop").onclick = () => $("file").click();
+$("file").onchange = e => { [...e.target.files].forEach(addFile); e.target.value = ""; };
+$("drop").ondragover = e => { e.preventDefault(); $("drop").classList.add("hover"); };
+$("drop").ondragleave = () => $("drop").classList.remove("hover");
+$("drop").ondrop = e => { e.preventDefault(); $("drop").classList.remove("hover"); [...e.dataTransfer.files].forEach(addFile); };
+
+// ----- generate -----
+$("gen").onclick = async () => {
+  $("gen").disabled = true; msg("Asking Claude… (this can take 10–30 s)", "muted");
+  try {
+    const r = await api("/api/generate", { lang, images, text: $("text").value, extra: $("extra").value });
+    cards = r.cards.map(c => ({ fields: c, on: true, status: "" }));
+    renderCards();
+    msg(cards.length ? `${cards.length} card(s) ready — check them, then add.` : "No words found.", cards.length ? "ok" : "bad");
+  } catch (e) { msg(e.message, "bad"); }
+  $("gen").disabled = false;
+};
+
+function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;"); }
+function renderCards() {
+  const box = $("cards"); box.innerHTML = "";
+  cards.forEach((c, i) => {
+    const el = document.createElement("div"); el.className = "card" + (c.on ? "" : " off");
+    const title = c.fields.German || c.fields.Word;
+    el.innerHTML = `<div class="head"><label style="flex-direction:row;align-items:center;gap:8px;color:var(--text)">
+        <input type="checkbox" ${c.on ? "checked" : ""}> <strong>${esc(title)}</strong>
+        ${lang === "german" ? '<span class="muted">→ 2 cards (DE→EN, EN→DE)</span>' : ""}</label>
+        <span class="status ${c.status.startsWith("✓") ? "ok" : "bad"}">${esc(c.status)}</span></div>
+      <div class="grid">${FIELDS[lang].map(f => `<span>${f}</span><input type="text" data-f="${f}" value="${esc(c.fields[f])}">`).join("")}</div>`;
+    el.querySelector("input[type=checkbox]").onchange = e => { c.on = e.target.checked; el.classList.toggle("off", !c.on); };
+    el.querySelectorAll("input[data-f]").forEach(inp => inp.oninput = () => c.fields[inp.dataset.f] = inp.value);
+    box.appendChild(el);
+  });
+  $("addRow").hidden = !cards.length;
+}
+
+$("add").onclick = async () => {
+  const chosen = cards.filter(c => c.on && !c.status.startsWith("✓"));
+  if (!chosen.length) return msg("Nothing selected.", "bad");
+  $("add").disabled = true;
+  try {
+    const { results } = await api("/api/add", { lang, notes: chosen.map(c => c.fields) });
+    results.forEach((r, i) => { chosen[i].status = r.ok ? "✓ added" : (r.error === "duplicate" ? "already in deck" : r.error); if (r.ok) chosen[i].on = false; });
+    const n = results.filter(r => r.ok).length;
+    msg(`Added ${n} note(s)${lang === "german" ? ` = ${n * 2} cards` : ""} to "${cfg[lang].deck}".`, n ? "ok" : "bad");
+    renderCards();
+  } catch (e) { msg(e.message, "bad"); }
+  $("add").disabled = false;
+};
+$("clear").onclick = () => { cards = []; images = []; $("text").value = ""; renderImages(); renderCards(); msg(""); };
+
+loadStatus();
+</script>
+</body>
+</html>

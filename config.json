@@ -1,0 +1,13 @@
+{
+  "german": {
+    "deck": "Deutsch B1",
+    "model": "German-English v2 (and reversed)",
+    "section": "",
+    "tags": ""
+  },
+  "japanese": {
+    "deck": "Kaishi 1.5k",
+    "model": "Kaishi 1.5k",
+    "tags": ""
+  }
+}
